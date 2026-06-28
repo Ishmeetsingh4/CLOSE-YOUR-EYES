@@ -1,0 +1,373 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Hex Signature Image Generator</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      font-family: system-ui, sans-serif;
+      background: #111;
+      color: #e5e5e5;
+      min-height: 100vh;
+      padding: 1.5rem;
+    }
+
+    h1 {
+      font-size: 18px;
+      font-weight: 500;
+      margin-bottom: 1rem;
+      color: #fff;
+    }
+
+    .controls {
+      display: flex;
+      gap: 10px;
+      align-items: center;
+      flex-wrap: wrap;
+      margin-bottom: 1rem;
+    }
+
+    .hex-badge {
+      font-family: monospace;
+      font-size: 13px;
+      background: #1e1e1e;
+      border: 0.5px solid #333;
+      border-radius: 8px;
+      padding: 4px 10px;
+      color: #e5e5e5;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      display: inline-block;
+      flex-shrink: 0;
+    }
+
+    .timer-bar-wrap {
+      flex: 1;
+      min-width: 100px;
+      background: #1e1e1e;
+      border: 0.5px solid #333;
+      border-radius: 8px;
+      height: 6px;
+      overflow: hidden;
+    }
+
+    .timer-bar {
+      height: 100%;
+      border-radius: 8px;
+      transition: width 0.3s linear;
+      background: #3b82f6;
+    }
+
+    .stat {
+      font-size: 13px;
+      color: #888;
+      min-width: 40px;
+    }
+
+    .btn {
+      cursor: pointer;
+      font-size: 13px;
+      border: 0.5px solid #444;
+      border-radius: 8px;
+      padding: 5px 12px;
+      background: #1e1e1e;
+      color: #e5e5e5;
+    }
+
+    .btn:hover { background: #2a2a2a; }
+
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(110px, 1fr));
+      gap: 8px;
+    }
+
+    .img-card {
+      border-radius: 8px;
+      overflow: hidden;
+      border: 0.5px solid #333;
+      position: relative;
+    }
+
+    canvas.tile {
+      display: block;
+      width: 100%;
+      height: 90px;
+    }
+
+    .img-label {
+      font-size: 10px;
+      font-family: monospace;
+      background: #1a1a1a;
+      color: #888;
+      padding: 3px 6px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .tag-new {
+      position: absolute;
+      top: 4px;
+      right: 4px;
+      background: #22c55e;
+      color: white;
+      font-size: 9px;
+      border-radius: 4px;
+      padding: 1px 5px;
+      font-weight: 500;
+      pointer-events: none;
+    }
+
+    .event-log {
+      margin-top: 1rem;
+      border: 0.5px solid #333;
+      border-radius: 8px;
+      padding: 8px 10px;
+      max-height: 90px;
+      overflow-y: auto;
+      font-size: 12px;
+      font-family: monospace;
+      color: #888;
+      background: #1a1a1a;
+    }
+
+    .log-entry { padding: 1px 0; }
+    .log-entry span { color: #60a5fa; }
+  </style>
+</head>
+<body>
+
+  <h1>Hex Signature Image Generator</h1>
+
+  <div class="controls">
+    <div class="hex-badge" id="curBadge">
+      <span class="dot" id="curDot"></span>
+      <span id="curHex">------</span>
+    </div>
+    <div class="timer-bar-wrap" title="Time until next hex change">
+      <div class="timer-bar" id="timerBar"></div>
+    </div>
+    <span class="stat" id="countdown">-- s</span>
+    <button class="btn" onclick="forceChange()">Force change</button>
+    <button class="btn" onclick="clearAll()">Clear</button>
+  </div>
+
+  <div class="grid" id="grid"></div>
+  <div class="event-log" id="log"></div>
+
+  <script>
+    const GRID_MAX = 24;
+    const SPAWN_INTERVAL_MS = 700;
+    const MIN_CHANGE_MS = 4000;
+    const MAX_CHANGE_MS = 12000;
+
+    let currentHex = randomHex5();
+    let tiles = [];
+    let totalChange = randInterval();
+    let changeStart = Date.now();
+    let nextChange = Date.now() + totalChange;
+
+    const grid = document.getElementById('grid');
+    const curHex = document.getElementById('curHex');
+    const curDot = document.getElementById('curDot');
+    const countdown = document.getElementById('countdown');
+    const timerBar = document.getElementById('timerBar');
+    const log = document.getElementById('log');
+
+    // ── helpers ──────────────────────────────────────────────────────────────
+
+    function randomHex5() {
+      let h = '';
+      for (let i = 0; i < 5; i++) h += Math.floor(Math.random() * 16).toString(16);
+      return h.toUpperCase();
+    }
+
+    function randInterval() {
+      return MIN_CHANGE_MS + Math.random() * (MAX_CHANGE_MS - MIN_CHANGE_MS);
+    }
+
+    function hexToRgb(h) {
+      // expects 6-char hex, no #
+      return [
+        parseInt(h.slice(0, 2), 16),
+        parseInt(h.slice(2, 4), 16),
+        parseInt(h.slice(4, 6), 16)
+      ];
+    }
+
+    // ── canvas drawing ────────────────────────────────────────────────────────
+
+    function drawTile(canvas, fullHex) {
+      const ctx = canvas.getContext('2d');
+      const W = canvas.width, H = canvas.height;
+      const [r, g, b] = hexToRgb(fullHex);
+
+      // background fill with the hex colour
+      ctx.fillStyle = `rgb(${r},${g},${b})`;
+      ctx.fillRect(0, 0, W, H);
+
+      // random shapes layered on top
+      const shapeCount = 6 + Math.floor(Math.random() * 8);
+      for (let i = 0; i < shapeCount; i++) {
+        const sr = Math.floor(Math.random() * 200);
+        const sg = Math.floor(Math.random() * 200);
+        const sb = Math.floor(Math.random() * 200);
+        ctx.fillStyle = `rgba(${sr},${sg},${sb},${0.3 + Math.random() * 0.5})`;
+
+        const type = Math.random();
+        if (type < 0.33) {
+          // circle
+          ctx.beginPath();
+          ctx.arc(
+            Math.random() * W,
+            Math.random() * H,
+            10 + Math.random() * 40,
+            0, Math.PI * 2
+          );
+          ctx.fill();
+        } else if (type < 0.66) {
+          // rectangle
+          ctx.fillRect(
+            Math.random() * (W - 40),
+            Math.random() * (H - 30),
+            20 + Math.random() * 60,
+            10 + Math.random() * 40
+          );
+        } else {
+          // triangle
+          ctx.beginPath();
+          ctx.moveTo(Math.random() * W, Math.random() * H);
+          ctx.lineTo(Math.random() * W, Math.random() * H);
+          ctx.lineTo(Math.random() * W, Math.random() * H);
+          ctx.closePath();
+          ctx.fill();
+        }
+      }
+
+      // watermark the first 5 hex chars
+      ctx.font = 'bold 9px monospace';
+      ctx.fillStyle = 'rgba(255,255,255,0.7)';
+      ctx.fillText('#' + fullHex.slice(0, 5), 4, H - 4);
+    }
+
+    // ── tile spawning ─────────────────────────────────────────────────────────
+
+    function spawnTile() {
+      // 5-char shared prefix + 1 random char = 6-char hex colour
+      const lastChar = Math.floor(Math.random() * 16).toString(16).toUpperCase();
+      const fullHex = currentHex + lastChar;
+
+      const card = document.createElement('div');
+      card.className = 'img-card';
+
+      // "NEW" badge that fades after 1.5 s
+      const tag = document.createElement('div');
+      tag.className = 'tag-new';
+      tag.textContent = 'NEW';
+      card.appendChild(tag);
+      setTimeout(() => { if (tag.parentNode) tag.remove(); }, 1500);
+
+      const canvas = document.createElement('canvas');
+      canvas.className = 'tile';
+      canvas.width = 220;
+      canvas.height = 90;
+      card.appendChild(canvas);
+
+      const lbl = document.createElement('div');
+      lbl.className = 'img-label';
+      lbl.textContent = '#' + fullHex;
+      card.appendChild(lbl);
+
+      // evict oldest tile if grid is full
+      if (tiles.length >= GRID_MAX) {
+        const oldest = tiles.shift();
+        if (oldest.card.parentNode) oldest.card.remove();
+      }
+
+      tiles.push({ card, hex: fullHex });
+      grid.insertBefore(card, grid.firstChild);
+      drawTile(canvas, fullHex);
+    }
+
+    // ── hex prefix change ─────────────────────────────────────────────────────
+
+    function changeHex() {
+      const old = currentHex;
+      do { currentHex = randomHex5(); } while (currentHex === old);
+
+      updateBadge();
+      addLog(`Hex changed  #${old}… → #${currentHex}…`);
+
+      totalChange = randInterval();
+      changeStart = Date.now();
+      nextChange = Date.now() + totalChange;
+    }
+
+    function updateBadge() {
+      curHex.textContent = '#' + currentHex + '…';
+      // pad to 6 chars for a valid CSS colour
+      const padded = (currentHex + '000000').slice(0, 6);
+      curDot.style.background = '#' + padded;
+      const [r, g, b] = hexToRgb(padded);
+      timerBar.style.background = `rgb(${r},${g},${b})`;
+    }
+
+    // ── event log ─────────────────────────────────────────────────────────────
+
+    function addLog(msg) {
+      const ts = new Date().toLocaleTimeString();
+      const entry = document.createElement('div');
+      entry.className = 'log-entry';
+      entry.innerHTML = `<span>${ts}</span>  ${msg}`;
+      log.insertBefore(entry, log.firstChild);
+      // keep log from growing forever
+      while (log.children.length > 30) log.removeChild(log.lastChild);
+    }
+
+    // ── main loop ─────────────────────────────────────────────────────────────
+
+    function tick() {
+      const now = Date.now();
+      const rem = Math.max(0, nextChange - now);
+      const elapsed = now - changeStart;
+      const pct = Math.max(0, Math.min(100, 100 - (elapsed / totalChange * 100)));
+
+      timerBar.style.width = pct + '%';
+      countdown.textContent = (rem / 1000).toFixed(1) + ' s';
+
+      if (now >= nextChange) changeHex();
+    }
+
+    // ── public controls ───────────────────────────────────────────────────────
+
+    function forceChange() { changeHex(); }
+
+    function clearAll() {
+      tiles = [];
+      grid.innerHTML = '';
+      log.innerHTML = '';
+      addLog('Grid cleared');
+    }
+
+    // ── init ──────────────────────────────────────────────────────────────────
+
+    updateBadge();
+    addLog('Generator started — first hex: #' + currentHex + '…');
+    spawnTile();
+
+    setInterval(spawnTile, SPAWN_INTERVAL_MS);
+    setInterval(tick, 200);
+  </script>
+</body>
+</html>
